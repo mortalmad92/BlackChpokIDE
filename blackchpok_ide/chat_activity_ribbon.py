@@ -39,8 +39,9 @@ class ActivityRibbon(tk.Frame):
         self.canvas.bind("<Configure>",self._resize,add="+")
         self.bind("<Map>",self._mapped,add="+")
         self.bind("<Destroy>",self._destroyed,add="+")
-        self._root=self.winfo_toplevel()
-        self._lang_binding=self._root.bind(i18n.LANGUAGE_CHANGED,self._language_changed,add="+")
+        # Never shadow tkinter.Misc._root(), used by widget lookup and events.
+        self._language_root=self.winfo_toplevel()
+        self._lang_binding=self._language_root.bind(i18n.LANGUAGE_CHANGED,self._language_changed,add="+")
 
     def show_view(self,view):
         if not isinstance(view,ActivityView):
@@ -75,9 +76,11 @@ class ActivityRibbon(tk.Frame):
     def _destroyed(self,event):
         if event.widget is self and self._lang_binding:
             try:
-                self._root.unbind(i18n.LANGUAGE_CHANGED,self._lang_binding)
+                self._language_root.unbind(i18n.LANGUAGE_CHANGED,self._lang_binding)
             except tk.TclError:
                 pass
+            finally:
+                self._lang_binding=None
 
     def _paint(self):
         view=self._view
@@ -102,6 +105,9 @@ class ActivityRibbon(tk.Frame):
             parts.append(i18n.tr("activity.check_count",ok=o.checks_succeeded,failed=o.checks_failed))
         if o.commands_succeeded or o.commands_failed:
             parts.append(i18n.tr("activity.command_count",ok=o.commands_succeeded,failed=o.commands_failed))
+        if o.source_passed or o.source_failed or o.source_unavailable or o.source_not_checked:
+            parts.append(i18n.tr("activity.source_checks",ok=o.source_passed,
+                failed=o.source_failed,unavailable=o.source_unavailable,unchecked=o.source_not_checked))
         self._outcomes.set(" · ".join(parts))
         if parts:
             self.outcomes.grid()

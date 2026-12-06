@@ -9,6 +9,9 @@ on:
       - 'blackchpok_ide/**'
       - 'tests/**'
       - 'requirements.txt'
+      - 'run_tests.py'
+      - 'main.py'
+      - 'tools/ide_startup_smoke.py'
       - '.github/workflows/codemesh-review.yml'
 
 permissions:
@@ -16,7 +19,7 @@ permissions:
 
 concurrency:
   group: codemesh-review-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   focused-review:
@@ -44,3 +47,70 @@ jobs:
       - name: Chat activity projection
         if: success() || failure()
         run: python -m unittest discover -s tests -p 'test_chat_activity_view.py' -v
+
+  full-regression:
+    if: github.ref == 'refs/heads/integration/design-and-blockchain'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      BLACKCHPOK_NO_SAVE: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Create isolated regression profile
+        run: echo "BLACKCHPOK_HOME=$RUNNER_TEMP/blackchpok-regression" >> "$GITHUB_ENV"
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Install virtual display
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth
+      - name: Validate test suite manifest
+        run: python run_tests.py --list
+      - name: Verify Tk display
+        run: xvfb-run -a python -c 'import tkinter as tk; root=tk.Tk(); root.update(); root.destroy()'
+      - name: Full IDE window startup and embedded Studio smoke
+        run: xvfb-run -a python tools/ide_startup_smoke.py
+      - name: Full unittest discovery with Tk display
+        if: success() || failure()
+        run: xvfb-run -a python run_tests.py all -v
+      - name: Application console self-test
+        if: success() || failure()
+        run: python main.py --selftest
+
+  platform-runtime:
+    if: github.ref == 'refs/heads/integration/design-and-blockchain'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      BLACKCHPOK_NO_SAVE: '1'
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Create isolated runtime profile
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          profile = Path(os.environ["RUNNER_TEMP"]) / "blackchpok-runtime"
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+              stream.write(f"BLACKCHPOK_HOME={profile}\n")
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Native IDE ownership and crash recovery
+        run: python -m unittest discover -s tests -p test_ide_process_lock.py -v
+      - name: Independent synthetic telemetry storage
+        run: python -m unittest discover -s tests -p test_tps_telemetry.py -v

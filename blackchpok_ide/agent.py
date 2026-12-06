@@ -4615,9 +4615,24 @@ class AgentRunner:
 
     def _preview_event(self, observation: tool_orchestrator.Observation) -> dict[str, Any]:
         """Publish an exact changed path and a conservative auto-run decision."""
-        path = str(observation.details.get("changed_path") or "")
-        if not path or not observation.ok:
-            return {}
+        details = observation.details
+        event = {}
+        validation = details.get("validation")
+        if isinstance(validation, dict) and not observation.duplicate:
+            if validation.get("ok") is False:
+                diagnostics = validation.get("diagnostics", [])
+                if diagnostics and all(isinstance(item, dict) and item.get("code") in
+                                       {"PYTHON_SYNTAX", "JSON_SYNTAX"} for item in diagnostics):
+                    event["source_check"] = "failed"
+                else:
+                    event["source_check"] = "unavailable"
+            elif validation.get("ok") is True and validation.get("checked") is True:
+                event["source_check"] = "passed"
+            else:
+                event["source_check"] = "not_checked"
+        path = str(details.get("changed_path") or "")
+        if not path or not observation.ok or observation.duplicate:
+            return event
         restrictions = self._active_restrictions()
         allowed = (
             self.tools_enabled and not self._cancel.is_set()
@@ -4629,7 +4644,17 @@ class AgentRunner:
             and observation.details.get("validation", {}).get("ok", True)
             and observation.details.get("after_state") == "present"
         )
-        return {"changed_path": path, "auto_preview_allowed": bool(allowed)}
+        event.update(changed_path=path, auto_preview_allowed=bool(allowed))
+        # Local observed revisions, not raw model output, authorize a diff.
+        details = observation.details
+        if (details.get("change_verified") is True and details.get("changed") is True
+                and details.get("after_state") == "present"):
+            event["diff_evidence"] = {
+                "before_state": details.get("before_state"),
+                "before_sha256": details.get("before_sha256", ""),
+                "after_sha256": details.get("after_sha256", ""),
+            }
+        return event
 
     def _note_observation(self, observation: "tool_orchestrator.Observation") -> None:
         """Запам'ятати спостереження для фінальної відповіді й traces."""
@@ -7299,7 +7324,7 @@ class AgentRunner:
         return bool(diagnostics)
 
     def _retry_missing_evidence(self, step: int, budget: int) -> bool:
-        """One bounded model-led recovery for missing explicit evidence."""
+        """One bounded model-led recovery for missing evidence or unresolved calls."""
         semantic = getattr(self, "semantic_decision", None)
         if (semantic is None or not self.tools_enabled or self._cancel.is_set()
                 or getattr(self, "_evidence_retry_used", False) or step >= budget - 1
@@ -7310,14 +7335,18 @@ class AgentRunner:
         if semantic.needs_tools:
             required.add(task_lifecycle.Requirement.TOOL_RESULT)
         missing = task_lifecycle.missing_evidence(evidence, required)
-        if not missing or evidence.blocked:
+        if evidence.blocked or (not missing and not evidence.unresolved):
             return False
         self._evidence_retry_used = True
         self.session.runtime_notice = json.dumps({
             "event": "missing_completion_evidence",
             "missing": list(missing),
-            "instruction": ("If still needed and authorized, obtain the missing evidence using tools. "
-                            "If already satisfied, not applicable, or blocked, explain why. "
+            "unresolved_calls": evidence.unresolved,
+            "instruction": ("Review the recorded tool failures and missing evidence. "
+                            "If still needed and authorized, resolve the failed operation or obtain "
+                            "the missing evidence using tools. Verify current state before retrying "
+                            "a mutation; a failed call may have changed files. Do not repeat successful "
+                            "mutations or bypass permissions. If blocked or not applicable, explain why. "
                             "Do not manufacture changes or run unrelated commands."),
         }, ensure_ascii=False)
         self.lifecycle.advance(task_lifecycle.Phase.RECOVERING)
