@@ -4442,10 +4442,8 @@ class BlackChpokIDE(tk.Tk):
         self._close_project_gate()
         self._hide_welcome()
         self.chat.reset()
-        try:
-            self.agent.session.reset()
-        except AttributeError:
-            LOG.debug("Сесія агента ще не створена", exc_info=True)
+        # Restore the new chat's own empty history, constraints and digest.
+        self._load_chat_context(chat.id)
         self.chat_list.refresh()
         self._sync_chat_title()
         self._sync_chat_model()
@@ -6325,7 +6323,7 @@ class BlackChpokIDE(tk.Tk):
         wanted = task_executor.TaskValidator.paths_in_task_text(step_text)
         if wanted:
             missing_steps = [name for name in sorted(wanted)
-                             if not self._file_exists_anywhere(root, name)]
+                             if not task_executor.TaskValidator.workspace_file(root, name)]
             if missing_steps:
                 return (False, "крок просив створити файли, яких немає на "
                                "диску: " + ", ".join(missing_steps[:3]))
@@ -7269,7 +7267,8 @@ class BlackChpokIDE(tk.Tk):
                 # перше речення, обрізане до 90 символів.
                 first = " ".join(text.split()).split(". ")[0][:90]
                 self.executor.note_step(f"міркую: {first}", status=queue_engine.RUNNING)
-            self.task_center.refresh()
+            if self.task_center.winfo_viewable():
+                self.task_center.refresh()
         except Exception:  # noqa: BLE001 - журнал кроку не має ламати агента
             LOG.debug("Журнал кроку не оновився", exc_info=True)
 

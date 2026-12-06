@@ -51,6 +51,7 @@ from . import context_flow, context_policy
 from . import web_learning
 from .agent_tools import TOOL_SCHEMAS, ToolError, ToolRegistry, ToolResult
 from .config import (
+    shared_memory_dir,
     DEFAULT_SYSTEM_PROMPT,
     COMPACT_SYSTEM_PROMPT,
     AgentSettings,
@@ -2924,7 +2925,7 @@ class AgentRunner:
             return False
         try:
             import rag_engine as _re_glob
-            _g_root = Path(__file__).resolve().parent.parent / "userdata" / "global_rag"
+            _g_root = shared_memory_dir() / "global_rag"
             _g_root.mkdir(parents=True, exist_ok=True)
             _g_eng = _re_glob.RagEngine(_g_root)
             _g_eng.remember(text, kind="chat")
@@ -6241,6 +6242,13 @@ class AgentRunner:
                                       if m.get("role") == "system")
             messages = [{"role": "system", "content": system_text},
                         *(m for m in messages if m.get("role") != "system")]
+        # A bounded repair follows a completed assistant answer. The merged
+        # system feedback alone leaves that answer in the prefill position.
+        if (messages and messages[-1].get("role") == "assistant"
+                and not messages[-1].get("tool_calls")
+                and (self.session.runtime_notice or self.session.runtime_feedback)):
+            messages = [*messages, {"role": "user", "content":
+                        "Continue the original request using the runtime feedback."}]
         tools_arg = schemas
         caps = self.model_caps
         if tools_arg and caps is not None and not caps.native_tools:

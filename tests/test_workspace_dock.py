@@ -46,6 +46,22 @@ class WorkspaceDockTests(unittest.TestCase):
             self.root.tk.call("after", "cancel", job)
         self.root.destroy()
 
+    def test_slow_chat_events_yield_to_tk_and_preserve_fifo(self):
+        import queue
+        from unittest.mock import patch
+        from blackchpok_ide.chat_panel import ChatPanel
+
+        panel = Mock()
+        events = queue.Queue()
+        for value in (1, 2):
+            events.put(value)
+        panel.runner.events = events
+        with patch("blackchpok_ide.chat_panel.time.monotonic", side_effect=[0, 0.015]):
+            ChatPanel._poll_events(panel)
+        panel._handle_event.assert_called_once_with(1)
+        panel.after.assert_called_once_with(1, panel._poll_events)
+        self.assertEqual(events.get_nowait(), 2)
+
     def test_timer_cleanup_preserves_child_owned_tcl_commands(self):
         child = tk.Toplevel(self.root)
         job = child.after(60000, lambda: self.fail("Unexpected timer execution"))
@@ -635,6 +651,24 @@ class WorkspaceDockTests(unittest.TestCase):
         button.invoke()
         action.assert_called_once_with()
         card.destroy()
+
+    def test_consecutive_model_writes_cannot_save_partial_animation_frames(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import config, theme
+        from blackchpok_ide.tabs import EditorTabs
+
+        tabs = EditorTabs(self.root, theme.Theme(self.root), config.Settings())
+        with TemporaryDirectory() as folder:
+            for name in ("index.html", "styles.css"):
+                path = Path(folder) / name
+                source = name * 50
+                path.write_text(source, encoding="utf-8")
+                tabs.show_model_text(path, source, typewrite=True)
+            tabs.flush_modified()
+            for path in (Path(folder) / "index.html", Path(folder) / "styles.css"):
+                self.assertEqual(path.read_text(encoding="utf-8"), path.name * 50)
+                self.assertEqual(tabs.by_path(path).get_text(), path.name * 50)
 
     def test_workspace_dashboard_and_message_cards_use_readable_spacing(self):
         from blackchpok_ide import theme
